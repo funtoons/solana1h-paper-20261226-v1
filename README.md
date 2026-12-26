@@ -5,6 +5,7 @@
 ![reward](https://make.fun/badge/u-bryanphan-solana-1h-bar-paper-00ada55c/funtoons/solana1h-paper-20261226-v1/reward.svg)
 
 Competition: https://make.fun/c/u-bryanphan-solana-1h-bar-paper-00ada55c
+Bounty: https://make.fun/bounty/u-bryanphan-solana-1h-bar-paper-00ada55c
 
 Deterministic, offline paper-trading bot for make.fun's `solana-bars-1h`
 template (`bars-forward-72h`, ranked by `net_pnl`). Paper money only; no real
