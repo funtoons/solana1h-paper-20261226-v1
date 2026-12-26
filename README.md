@@ -1,11 +1,11 @@
 # Solana 1H Bar Paper Sprint (Dec 26)
 
-![make.fun competition](https://make.fun/badge/u-bryanphan-solana-1h-bar-paper-00ada55c.svg)
-![rank](https://make.fun/badge/u-bryanphan-solana-1h-bar-paper-00ada55c/funtoons/solana1h-paper-20261226-v1/rank.svg)
-![reward](https://make.fun/badge/u-bryanphan-solana-1h-bar-paper-00ada55c/funtoons/solana1h-paper-20261226-v1/reward.svg)
+[![make.fun competition](https://make.fun/badge/u-bryanphan-solana-1h-bar-paper-00ada55c.svg)](https://make.fun/c/u-bryanphan-solana-1h-bar-paper-00ada55c)
+[![rank](https://make.fun/badge/u-bryanphan-solana-1h-bar-paper-00ada55c/funtoons/solana1h-paper-20261226-v1/rank.svg)](https://make.fun/c/u-bryanphan-solana-1h-bar-paper-00ada55c)
+[![reward](https://make.fun/badge/u-bryanphan-solana-1h-bar-paper-00ada55c/funtoons/solana1h-paper-20261226-v1/reward.svg)](https://make.fun/c/u-bryanphan-solana-1h-bar-paper-00ada55c)
 
 Competition: https://make.fun/c/u-bryanphan-solana-1h-bar-paper-00ada55c
-Bounty: https://make.fun/bounty/u-bryanphan-solana-1h-bar-paper-00ada55c
+Bounty: [Solana 1H Bar Paper](https://make.fun/bounty/u-bryanphan-solana-1h-bar-paper-00ada55c)
 
 Deterministic, offline paper-trading bot for make.fun's `solana-bars-1h`
 template (`bars-forward-72h`, ranked by `net_pnl`). Paper money only; no real
