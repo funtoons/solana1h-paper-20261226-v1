@@ -7,24 +7,25 @@
 // 25% max weight per symbol, 10 bps fee, fills at the next bar's open):
 //  - Track closes per symbol; score each by blended 6h/12h/24h momentum
 //    divided by realised volatility, plus a fast/slow EMA trend term.
-//  - Rebalance every 6 bars into the top 4 positive-score symbols, weights
-//    tilted by score and inverse volatility, each capped at 22% of equity.
+//  - Checked every bar: enter only an absolute uptrend (price and fast EMA
+//    above the slow EMA, positive 12h momentum), at most 5 names, each
+//    capped at 22% of equity. Relative strength alone still loses money in
+//    a broad downtrend, so no qualifying symbol means holding cash.
 //  - Total exposure follows the median 12h momentum of the universe:
-//    ~90% invested in a broad uptrend, ~55% neutral, ~30% in a downtrend,
-//    which is how it tries to beat buy-and-hold without shorting.
-//  - Between rebalances, exit a position that is down 7% from cost, or that
-//    has fallen 9% from its post-entry peak while short momentum is negative,
-//    or whose price broke 3% below its slow EMA with negative 12h momentum.
-//  - Small deltas (<2% of equity) are not traded, to keep fee drag low.
+//    ~90% invested in a broad uptrend, ~45% neutral, ~18-30% in a
+//    downtrend, which is how it tries to beat buy-and-hold without shorting.
+//  - Exit on trend break (price or fast EMA under the slow EMA), down 7%
+//    from cost, or down 9% from the post-entry peak with negative short
+//    momentum. Hysteresis bands stop hourly flip-flopping.
+//  - Small deltas (<3% of equity) are not traded, to keep fee drag low.
 
 import { runBars } from './vendor/makefun-bars.ts';
 import type { BarsState, OrderInput } from './vendor/makefun-bars.ts';
 
-const REBALANCE_EVERY = 6;
-const FIRST_TRADE_BAR = 6; // need 6 closes for the shortest momentum leg
-const TOP_N = 4;
+const FIRST_TRADE_BAR = 8; // shortest momentum leg is live; longer legs use what exists
+const TOP_N = 5;
 const MAX_WEIGHT = 0.22; // under the 25% cap, leaves room for price drift
-const MIN_TRADE_FRAC = 0.02;
+const MIN_TRADE_FRAC = 0.03;
 const SLIPPAGE_BPS = 300;
 const STOP_LOSS = -0.07;
 const TRAILING_DROP = 0.09;
@@ -35,6 +36,7 @@ interface Series {
   emaSlow: number;
   peakSinceEntry: number;
   heldBars: number;
+  cooldownUntil: number;
 }
 
 const series = new Map<string, Series>();
@@ -43,7 +45,7 @@ let barsSeen = 0;
 function getSeries(symbol: string): Series {
   let s = series.get(symbol);
   if (s === undefined) {
-    s = { closes: [], emaFast: 0, emaSlow: 0, peakSinceEntry: 0, heldBars: 0 };
+    s = { closes: [], emaFast: 0, emaSlow: 0, peakSinceEntry: 0, heldBars: 0, cooldownUntil: 0 };
     series.set(symbol, s);
   }
   return s;
@@ -51,8 +53,10 @@ function getSeries(symbol: string): Series {
 
 function momentum(closes: number[], lookback: number): number {
   const n = closes.length;
-  if (n <= lookback) return 0;
-  const past = closes[n - 1 - lookback]!;
+  if (n < 2) return 0;
+  // Early in a cold-start window the full lookback does not exist yet; use the
+  // longest span available rather than pretending momentum is zero.
+  const past = closes[Math.max(0, n - 1 - lookback)]!;
   return past > 0 ? closes[n - 1]! / past - 1 : 0;
 }
 
@@ -107,23 +111,11 @@ function exposureTarget(scored: Scored[]): number {
   if (scored.length === 0) return 0;
   const moms = scored.map((x) => x.mom12).sort((a, b) => a - b);
   const median = moms[Math.floor(moms.length / 2)]!;
-  if (median > 0.01) return 0.9;
-  if (median > -0.01) return 0.62;
-  if (median > -0.04) return 0.42;
-  return 0.28;
-}
-
-function positionValue(state: BarsState, symbol: string): bigint {
-  const pos = state.positions.get(symbol);
-  return pos === undefined ? 0n : state.value(symbol, pos.qty);
-}
-
-function sellQtyForValue(state: BarsState, symbol: string, sellValue: bigint): bigint {
-  const pos = state.positions.get(symbol);
-  if (pos === undefined || pos.qty === 0n) return 0n;
-  const value = state.value(symbol, pos.qty);
-  if (value <= 0n || sellValue >= value) return pos.qty;
-  return (pos.qty * sellValue) / value;
+  if (median > 0.02) return 0.9;
+  if (median > 0.005) return 0.72;
+  if (median > -0.005) return 0.45;
+  if (median > -0.02) return 0.3;
+  return 0.18;
 }
 
 await runBars({
@@ -166,66 +158,78 @@ await runBars({
       }
     }
 
-    const isRebalance = barsSeen >= FIRST_TRADE_BAR && (barsSeen - FIRST_TRADE_BAR) % REBALANCE_EVERY === 0;
+    if (barsSeen < FIRST_TRADE_BAR) return [];
 
-    if (!isRebalance) {
-      // Risk exits only between rebalances.
-      for (const [symbol, pos] of state.positions) {
-        const s = getSeries(symbol);
-        const info = bySymbol.get(symbol);
-        const value = state.value(symbol, pos.qty);
-        const pnlFrac = pos.cost > 0n ? Number(value - pos.cost) / Number(pos.cost) : 0;
-        const price = s.closes[s.closes.length - 1] ?? 0;
-        const fromPeak = s.peakSinceEntry > 0 ? price / s.peakSinceEntry - 1 : 0;
-        const mom6 = momentum(s.closes, 6);
-        const trendBreak = s.emaSlow > 0 && price < s.emaSlow * 0.97 && (info?.mom12 ?? 0) < 0;
-        if (pnlFrac <= STOP_LOSS || (fromPeak <= -TRAILING_DROP && mom6 < 0) || trendBreak) {
-          orders.push({ side: 'sell', symbol, qty: pos.qty, max_slippage_bps: SLIPPAGE_BPS });
-        }
-      }
-      return orders.slice(0, state.hello.caps.max_orders_per_bar);
-    }
-
-    // Rebalance: target weights for the top positive-score symbols.
-    const exposure = exposureTarget(scored);
-    const picks = scored.filter((x) => x.score > 0).slice(0, TOP_N);
-    const targets = new Map<string, number>();
-    if (picks.length > 0 && exposure > 0) {
-      let weightSum = 0;
-      const raw = picks.map((p) => {
-        const w = Math.max(p.score, 0.05) / Math.max(p.vol, 0.004);
-        weightSum += w;
-        return w;
-      });
-      picks.forEach((p, i) => {
-        targets.set(p.symbol, Math.min(MAX_WEIGHT, (exposure * raw[i]!) / weightSum));
-      });
-    }
-
-    // Sells first (they do not fund buys in the same reply, but trimming
-    // losers early keeps the book inside the risk cap).
+    // Per-symbol trend state, checked every bar (fills land next bar):
+    // enter only an absolute uptrend (price and fast EMA above slow EMA,
+    // positive 12h momentum and score), exit on trend break or risk limits.
+    // Hysteresis bands keep borderline symbols from flip-flopping hourly.
+    const exitNow = new Set<string>();
     for (const [symbol, pos] of state.positions) {
-      const targetFrac = targets.get(symbol) ?? 0;
-      const targetValue = BigInt(Math.floor(equity * targetFrac));
+      const s = getSeries(symbol);
+      const info = bySymbol.get(symbol);
       const value = state.value(symbol, pos.qty);
-      if (value - targetValue > minTrade) {
-        const qty = sellQtyForValue(state, symbol, value - targetValue);
-        if (qty > 0n) orders.push({ side: 'sell', symbol, qty, max_slippage_bps: SLIPPAGE_BPS });
+      const pnlFrac = pos.cost > 0n ? Number(value - pos.cost) / Number(pos.cost) : 0;
+      const price = s.closes[s.closes.length - 1] ?? 0;
+      const fromPeak = s.peakSinceEntry > 0 ? price / s.peakSinceEntry - 1 : 0;
+      const mom6 = momentum(s.closes, 6);
+      const trendBreak =
+        (s.emaSlow > 0 && price < s.emaSlow * 0.998) ||
+        (s.emaSlow > 0 && s.emaFast < s.emaSlow * 0.998 && (info?.mom12 ?? 0) < 0);
+      if (pnlFrac <= STOP_LOSS || (fromPeak <= -TRAILING_DROP && mom6 < 0) || trendBreak) {
+        exitNow.add(symbol);
+        s.cooldownUntil = barsSeen + 6; // no immediate re-entry after an exit
       }
     }
 
-    // Buys with cash on hand, respecting the per-symbol weight room.
+    const qualifiers = scored.filter((x) => {
+      const s = getSeries(x.symbol);
+      return (
+        x.score > 0.1 &&
+        x.mom12 > 0 &&
+        x.price > s.emaSlow * 1.002 &&
+        s.emaFast > s.emaSlow &&
+        barsSeen > s.cooldownUntil
+      );
+    });
+
+    // Desired book: qualifiers plus held positions that have not broken
+    // trend, strongest first, at most TOP_N names. Each name targets the
+    // same weight, scaled by the exposure governor and the book size, so a
+    // broad uptrend is ~90% invested and a downtrend mostly cash.
+    const desired: string[] = [];
+    // Held names keep their slot first: rotating a live position out for a
+    // marginally stronger qualifier mostly pays fees.
+    for (const symbol of state.positions.keys()) {
+      if (!exitNow.has(symbol) && !desired.includes(symbol)) desired.push(symbol);
+    }
+    for (const q of qualifiers) if (!desired.includes(q.symbol)) desired.push(q.symbol);
+    const book = desired.slice(0, TOP_N);
+    const exposure = exposureTarget(scored);
+    const perName = book.length === 0 ? 0 : Math.min(MAX_WEIGHT, exposure / Math.max(book.length, 3));
+    const targets = new Map<string, number>();
+    for (const symbol of book) targets.set(symbol, perName);
+
+    // Sells: full exits only. Existing positions are never resized to a
+    // moving target; that churn cost more in fees than it earned.
+    for (const [symbol, pos] of state.positions) {
+      if (exitNow.has(symbol) || !targets.has(symbol)) {
+        orders.push({ side: 'sell', symbol, qty: pos.qty, max_slippage_bps: SLIPPAGE_BPS });
+      }
+    }
+
+    // Buys: new entries only, sized once at entry, cash and weight room bound.
     let cashLeft = (state.cash * 98n) / 100n;
-    for (const pick of picks) {
-      const targetValue = BigInt(Math.floor(equity * (targets.get(pick.symbol) ?? 0)));
-      const value = positionValue(state, pick.symbol);
-      let want = targetValue - value;
+    for (const symbol of book) {
+      if (exitNow.has(symbol) || state.positions.has(symbol)) continue;
+      const targetValue = BigInt(Math.floor(equity * (targets.get(symbol) ?? 0)));
+      let want = targetValue;
       if (want <= minTrade) continue;
-      const room = state.weightRoom(pick.symbol);
+      const room = state.weightRoom(symbol);
       if (want > room) want = room;
       if (want > cashLeft) want = cashLeft;
       if (want <= minTrade) continue;
-      orders.push({ side: 'buy', symbol: pick.symbol, notional_quote_units: want, max_slippage_bps: SLIPPAGE_BPS });
+      orders.push({ side: 'buy', symbol, notional_quote_units: want, max_slippage_bps: SLIPPAGE_BPS });
       cashLeft -= want;
     }
 

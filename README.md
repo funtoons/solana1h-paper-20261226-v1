@@ -13,21 +13,25 @@ bars the harness has already shown, so two runs produce identical orders.
 
 ## Strategy
 
-Cross-sectional risk-adjusted momentum rotation with an exposure governor:
+Cross-sectional risk-adjusted momentum with per-symbol trend state and an
+exposure governor:
 
 - Each symbol is scored by blended 6h/12h/24h momentum divided by realised
   hourly volatility, plus a fast/slow EMA (6/18) trend term.
-- Every 6 bars the bot rebalances into the top 4 positive-score symbols,
-  weights tilted by score and inverse volatility, each capped at 22% of
-  equity (under the 25% harness cap).
+- Checked every bar: enter only an absolute uptrend (price and fast EMA
+  above the slow EMA, positive 12h momentum and score), at most 5 names,
+  each capped at 22% of equity (under the 25% harness cap). Relative
+  strength alone still loses money in a broad downtrend, so no qualifying
+  symbol means holding cash. Positions are sized once at entry and never
+  resized to a moving target — that churn cost more in fees than it earned.
 - Total exposure follows the median 12h momentum of the universe: about 90%
-  invested in a broad uptrend, ~62% neutral, ~42% / ~28% in downtrends — the
-  long-only route to beating buy-and-hold is holding less of a falling market
-  and rotating into relative strength in a rising one.
-- Between rebalances, risk exits cut a position down 7% from cost, down 9%
-  from its post-entry peak with negative short momentum, or broken 3% below
-  its slow EMA with negative 12h momentum.
-- Deltas under 2% of equity are not traded, keeping fee drag (10 bps) low.
+  invested in a broad uptrend, ~45% neutral, ~18–30% in downtrends — the
+  long-only route to beating buy-and-hold is holding less of a falling
+  market and concentrating in relative strength in a rising one.
+- Exits on trend break (price or fast EMA under the slow EMA), down 7% from
+  cost, or down 9% from the post-entry peak with negative short momentum,
+  with hysteresis bands and a 6-bar re-entry cooldown.
+- Entries under 3% of equity are skipped, keeping fee drag (10 bps) low.
 
 ## Layout
 
